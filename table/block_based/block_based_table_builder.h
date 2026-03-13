@@ -119,6 +119,8 @@ class BlockBasedTableBuilder : public TableBuilder {
 
   uint64_t GetWorkerCPUMicros() const override;
 
+  std::vector<DeferredWarmBlock> TakeDeferredWarmBlocks() override;
+
  private:
   bool ok() const;
 

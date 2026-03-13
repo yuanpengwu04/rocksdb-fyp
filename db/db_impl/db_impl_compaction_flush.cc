@@ -1703,6 +1703,8 @@ Status DBImpl::CompactFilesImpl(
   ReleaseFileNumberFromPendingOutputs(pending_outputs_inserted_elem);
 
   mutex_.Unlock();
+  // Warm deferred blocks after version install, outside db_mutex.
+  compaction_job.WarmDeferredBlocks();
   if (compaction_job_info != nullptr) {
     BuildCompactionJobInfo(cfd, c.get(), s, compaction_job_stats,
                            job_context->job_id, compaction_job_info);
@@ -4417,6 +4419,12 @@ Status DBImpl::BackgroundCompaction(bool* made_progress,
       InstallSuperVersionAndScheduleWork(
           c->column_family_data(), job_context->superversion_contexts.data());
     }
+    // Warm deferred blocks after version install.
+    // mutex_ is held here, but Install() has already committed the version edit.
+    // We release mutex before warming to avoid blocking other operations.
+    mutex_.Unlock();
+    compaction_job.WarmDeferredBlocks();
+    mutex_.Lock();
     *made_progress = true;
     TEST_SYNC_POINT_CALLBACK("DBImpl::BackgroundCompaction:AfterCompaction",
                              c->column_family_data());

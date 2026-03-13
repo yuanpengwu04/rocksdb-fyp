@@ -210,6 +210,9 @@ class CompactionJob {
   // Return the IO status
   IOStatus io_status() const { return io_status_; }
 
+  // Warm deferred blocks into block cache after version install.
+  void WarmDeferredBlocks();
+
  protected:
   void UpdateCompactionJobOutputStatsFromInternalStats(
       const Status& status,
@@ -475,6 +478,13 @@ class CompactionJob {
   JobContext* job_context_;
 
   std::shared_ptr<Cache> table_cache_;
+
+  // Deferred warm blocks collected during Run(), used by WarmDeferredBlocks().
+  std::vector<DeferredWarmFileInfo> deferred_warm_files_;
+  // Compaction metadata saved for WarmDeferredBlocks() (compact_ is deleted by Install()).
+  ColumnFamilyData* deferred_warm_cfd_ = nullptr;
+  uint32_t deferred_warm_path_id_ = 0;
+  Temperature deferred_warm_temperature_ = Temperature::kUnknown;
 
   EventLogger* event_logger_;
 

@@ -54,6 +54,14 @@ Status CompactionOutputs::Finish(
         static_cast<bool>(tp.user_defined_timestamps_persisted);
     ExtractTimestampFromTableProperties(tp, meta);
   }
+  // Extract deferred warm blocks before builder is destroyed by ResetBuilder().
+  auto warm_blocks = builder_->TakeDeferredWarmBlocks();
+  if (!warm_blocks.empty()) {
+    deferred_warm_files_.push_back({
+        meta->fd.GetNumber(),
+        std::move(warm_blocks)
+    });
+  }
   current_output().finished = true;
   stats_.bytes_written += current_bytes;
   stats_.bytes_written_pre_comp += builder_->PreCompressionSize();

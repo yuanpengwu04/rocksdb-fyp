@@ -2912,6 +2912,31 @@ Status BlockBasedTable::VerifyChecksumInMetaBlocks(
   return s;
 }
 
+void BlockBasedTable::WarmBlocks(
+    const std::vector<DeferredWarmBlock>& warm_blocks,
+    const ReadOptions& ro) {
+  for (const auto& block_info : warm_blocks) {
+    if (block_info.block_type != BlockType::kData) continue;
+
+    CachableEntry<Block_kData> block_entry;
+    Status s = RetrieveBlock<Block_kData>(
+        nullptr /* prefetch_buffer */,
+        ro,
+        block_info.handle,
+        rep_->decompressor.get(),
+        &block_entry,
+        nullptr /* get_context */,
+        nullptr /* lookup_context */,
+        false /* for_compaction */,
+        true /* use_cache */,
+        false /* async_read */,
+        true /* use_block_cache_for_lookup */);
+    // block_entry goes out of scope here. Its destructor calls cache->Release()
+    // which decrements the ref count, but the block remains in the cache.
+    s.PermitUncheckedError();
+  }
+}
+
 bool BlockBasedTable::EraseFromCache(const BlockHandle& handle) const {
   assert(rep_ != nullptr);
 

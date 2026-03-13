@@ -15,8 +15,14 @@
 #include "db/compaction/compaction_iterator.h"
 #include "db/internal_stats.h"
 #include "db/output_validator.h"
+#include "table/block_based/deferred_warm_block.h"
 
 namespace ROCKSDB_NAMESPACE {
+
+struct DeferredWarmFileInfo {
+  uint64_t file_number;
+  std::vector<DeferredWarmBlock> blocks;
+};
 
 class CompactionOutputs;
 using CompactionFileOpenFunc = std::function<Status(CompactionOutputs&)>;
@@ -124,6 +130,10 @@ class CompactionOutputs {
   // Finish the current output file
   Status Finish(const Status& intput_status,
                 const SeqnoToTimeMapping& seqno_to_time_mapping);
+
+  std::vector<DeferredWarmFileInfo> TakeDeferredWarmFiles() {
+    return std::move(deferred_warm_files_);
+  }
 
   // Update output table properties from already populated TableProperties.
   // Used for remote compaction
@@ -397,6 +407,9 @@ class CompactionOutputs {
   // range tombstone added to output file within each subcompaction is in
   // increasing key range.
   std::vector<size_t> level_ptrs_;
+
+  // Deferred warm blocks for post-compaction cache warming.
+  std::vector<DeferredWarmFileInfo> deferred_warm_files_;
 };
 
 // helper struct to concatenate the last level and proximal level outputs

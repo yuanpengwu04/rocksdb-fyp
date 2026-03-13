@@ -23,6 +23,7 @@
 #include "rocksdb/options.h"
 #include "rocksdb/table_properties.h"
 #include "table/unique_id_impl.h"
+#include "table/block_based/deferred_warm_block.h"
 #include "trace_replay/block_cache_tracer.h"
 #include "util/cast_util.h"
 
@@ -256,6 +257,10 @@ class TableBuilder {
   // the CPU microseconds used. 0 = no work outside calling thread, or not
   // supported.
   virtual uint64_t GetWorkerCPUMicros() const { return 0; }
+
+  // Return deferred warm blocks collected during compaction output building.
+  // Default returns empty vector (no deferred warming).
+  virtual std::vector<DeferredWarmBlock> TakeDeferredWarmBlocks() { return {}; }
 };
 
 }  // namespace ROCKSDB_NAMESPACE

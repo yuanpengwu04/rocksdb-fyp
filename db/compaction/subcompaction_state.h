@@ -81,6 +81,18 @@ class SubcompactionState {
   // it returns both the last level outputs and proximal level outputs.
   OutputIterator GetOutputs() const;
 
+  // Collect deferred warm blocks from both output groups.
+  std::vector<DeferredWarmFileInfo> TakeDeferredWarmFiles() {
+    auto files = compaction_outputs_.TakeDeferredWarmFiles();
+    if (compaction->SupportsPerKeyPlacement()) {
+      auto proximal = proximal_level_outputs_.TakeDeferredWarmFiles();
+      files.insert(files.end(),
+                   std::make_move_iterator(proximal.begin()),
+                   std::make_move_iterator(proximal.end()));
+    }
+    return files;
+  }
+
   // Assign range dels aggregator. The various tombstones will potentially
   // be filtered to different outputs.
   void AssignRangeDelAggregator(

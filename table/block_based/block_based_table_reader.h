@@ -25,6 +25,7 @@
 #include "table/block_based/block_cache.h"
 #include "table/block_based/block_type.h"
 #include "table/block_based/cachable_entry.h"
+#include "table/block_based/deferred_warm_block.h"
 #include "table/block_based/filter_block.h"
 #include "table/block_based/uncompression_dict_reader.h"
 #include "table/format.h"
@@ -344,6 +345,11 @@ class BlockBasedTable : public TableReader {
   friend class PartitionIndexReader;
 
   friend class UncompressionDictReader;
+
+  // Warm deferred blocks into the block cache.
+  // Called after compaction version install to populate cache for hot blocks.
+  void WarmBlocks(const std::vector<DeferredWarmBlock>& warm_blocks,
+                  const ReadOptions& ro);
 
  protected:
   Rep* rep_;

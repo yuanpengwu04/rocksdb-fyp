@@ -941,6 +941,9 @@ struct BlockBasedTableBuilder::Rep {
   // Whether this builder should prepopulate hot compaction output blocks.
   bool warm_compaction_output = false;
 
+  // Deferred warm blocks: metadata recorded during compaction for later insertion.
+  std::vector<DeferredWarmBlock> deferred_warm_blocks;
+
   // See class Footer
   uint32_t base_context_checksum;
 
@@ -1854,6 +1857,10 @@ uint64_t BlockBasedTableBuilder::GetWorkerCPUMicros() const {
   return rep_->worker_cpu_micros.LoadRelaxed();
 }
 
+std::vector<DeferredWarmBlock> BlockBasedTableBuilder::TakeDeferredWarmBlocks() {
+  return std::move(rep_->deferred_warm_blocks);
+}
+
 void BlockBasedTableBuilder::BGWorker(WorkingAreaPair& working_area) {
   // Record CPU usage of this thread
   const uint64_t start_cpu_micros =
@@ -2173,12 +2180,16 @@ IOStatus BlockBasedTableBuilder::WriteMaybeCompressedBlockImpl(
     }
   }
 
-  if (r->warm_cache || (is_data_block && r->warm_current_data_block)) {
+  if (r->warm_cache) {
+    // Flush prepopulate: insert immediately (L0 files are visible right away)
     io_s = status_to_io_status(
         InsertBlockInCacheHelper(*uncompressed_block_data, handle, block_type));
     if (UNLIKELY(!io_s.ok())) {
       return io_s;
     }
+  } else if (is_data_block && r->warm_current_data_block) {
+    // Compaction warm: defer insertion until version is installed.
+    r->deferred_warm_blocks.push_back({*handle, block_type});
   }
 
   r->pre_compression_size +=

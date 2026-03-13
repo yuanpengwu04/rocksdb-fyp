@@ -45,6 +45,7 @@
 #include "options/options_helper.h"
 #include "port/port.h"
 #include "rocksdb/db.h"
+#include "table/block_based/block_based_table_reader.h"
 #include "rocksdb/env.h"
 #include "rocksdb/options.h"
 #include "rocksdb/statistics.h"
@@ -1109,6 +1110,20 @@ Status CompactionJob::Run() {
 
   FinalizeCompactionRun(status, stats_built_from_input_table_prop,
                         num_input_range_del);
+
+  // Collect deferred warm files from all subcompactions BEFORE Install()
+  // deletes compact_ via CleanupCompaction().
+  for (auto& sub_compact : compact_->sub_compact_states) {
+    auto files = sub_compact.TakeDeferredWarmFiles();
+    deferred_warm_files_.insert(deferred_warm_files_.end(),
+                                std::make_move_iterator(files.begin()),
+                                std::make_move_iterator(files.end()));
+  }
+  if (!deferred_warm_files_.empty()) {
+    deferred_warm_cfd_ = compact_->compaction->column_family_data();
+    deferred_warm_path_id_ = compact_->compaction->output_path_id();
+    deferred_warm_temperature_ = compact_->compaction->GetOutputTemperature();
+  }
 
   return status;
 }
@@ -2510,6 +2525,61 @@ Status CompactionJob::OpenCompactionOutputFile(SubcompactionState* sub_compact,
 
   LogFlush(db_options_.info_log);
   return s;
+}
+
+void CompactionJob::WarmDeferredBlocks() {
+  if (deferred_warm_files_.empty() || deferred_warm_cfd_ == nullptr) {
+    fprintf(stderr, "[WARM-DEBUG] WarmDeferredBlocks: skipped (files=%zu, cfd=%p)\n",
+            deferred_warm_files_.size(), (void*)deferred_warm_cfd_);
+    return;
+  }
+
+  size_t total_blocks = 0;
+  for (auto& f : deferred_warm_files_) {
+    total_blocks += f.blocks.size();
+  }
+  fprintf(stderr, "[WARM-DEBUG] WarmDeferredBlocks: %zu files, %zu total blocks\n",
+          deferred_warm_files_.size(), total_blocks);
+
+  auto warm_start = db_options_.clock->NowMicros();
+
+  const auto& internal_comparator = deferred_warm_cfd_->internal_comparator();
+  const auto& mutable_cf_options =
+      deferred_warm_cfd_->GetLatestMutableCFOptions();
+  const ReadOptions read_options(Env::IOActivity::kCompaction);
+  auto* tc = deferred_warm_cfd_->table_cache();
+
+  size_t warmed_files = 0;
+  size_t warmed_blocks = 0;
+  for (auto& file_info : deferred_warm_files_) {
+    // Build a minimal FileMetaData for FindTable lookup.
+    FileMetaData file_meta;
+    file_meta.fd = FileDescriptor(file_info.file_number,
+                                  deferred_warm_path_id_, 0);
+    file_meta.temperature = deferred_warm_temperature_;
+
+    TableCache::TypedHandle* handle = nullptr;
+    Status s = tc->FindTable(
+        read_options, file_options_for_read_, internal_comparator,
+        file_meta, &handle, mutable_cf_options);
+    if (!s.ok() || handle == nullptr) {
+      fprintf(stderr, "[WARM-DEBUG]   file %llu: FindTable FAILED (%s)\n",
+              (unsigned long long)file_info.file_number, s.ToString().c_str());
+      continue;
+    }
+
+    TableReader* table_reader = tc->get_cache().Value(handle);
+    auto* bbt = static_cast<BlockBasedTable*>(table_reader);
+    bbt->WarmBlocks(file_info.blocks, read_options);
+
+    warmed_files++;
+    warmed_blocks += file_info.blocks.size();
+    tc->get_cache().Release(handle);
+  }
+  auto warm_elapsed_us = db_options_.clock->NowMicros() - warm_start;
+  fprintf(stderr, "[WARM-DEBUG] WarmDeferredBlocks: warmed %zu/%zu files, %zu blocks in %.3f s\n",
+          warmed_files, deferred_warm_files_.size(), warmed_blocks,
+          warm_elapsed_us / 1e6);
 }
 
 void CompactionJob::CleanupCompaction() {
