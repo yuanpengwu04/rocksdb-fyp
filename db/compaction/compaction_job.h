@@ -140,6 +140,23 @@ class SubcompactionState;
 //                                                |                           |
 //                                                +---------------------------+
 
+// Self-contained task for inserting deferred warm blocks into the block cache.
+// Extracted from CompactionJob before Install()/CleanupCompaction() so the
+// raw pointers (bbt_opts, ioptions, user_comparator) are still valid —
+// they point into the Compaction object which outlives this task.
+struct CacheWarmingTask {
+  std::vector<DeferredWarmBlocks> deferred_blocks;
+  Cache* bbt_block_cache = nullptr;
+  const BlockBasedTableOptions* bbt_opts = nullptr;
+  const ImmutableOptions* ioptions = nullptr;
+  uint8_t block_protection_bytes_per_key = 0;
+  const Comparator* user_comparator = nullptr;
+  Statistics* stats = nullptr;
+
+  // Execute the cache warming.  Safe to call without db_mutex_ held.
+  void Run();
+};
+
 class CompactionJob {
  public:
   // Constant false aborted flag, used for compaction service jobs
@@ -205,7 +222,11 @@ class CompactionJob {
   // Add compaction input/output to the current version
   // Releases compaction file through Compaction::ReleaseCompactionFiles().
   // Sets *compaction_released to true if compaction is released.
-  Status Install(bool* compaction_released);
+  // If warming_task is non-null, fills it with deferred blocks for cache
+  // warming before calling CleanupCompaction(). The caller should invoke
+  // warming_task->Run() outside the mutex after Install() succeeds.
+  Status Install(bool* compaction_released,
+                 CacheWarmingTask* warming_task = nullptr);
 
   // Return the IO status
   IOStatus io_status() const { return io_status_; }
@@ -237,6 +258,10 @@ class CompactionJob {
   IOStatus io_status_;
 
   CompactionJobStats* job_stats_;
+
+  // Shared budget across all sub-compactions for deferred warm blocks.
+  // Created lazily in OpenCompactionOutputFile() on first use.
+  std::shared_ptr<DeferredWarmBudget> deferred_warm_budget_;
 
  private:
   friend class CompactionJobTestBase;

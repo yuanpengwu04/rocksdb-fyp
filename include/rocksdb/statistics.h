@@ -583,6 +583,18 @@ enum Tickers : uint32_t {
   // # of prefetch requests that were blocked waiting for memory
   PREFETCH_MEMORY_REQUESTS_BLOCKED,
 
+  // Deferred warm blocks statistics
+  // # of data blocks inserted into cache via deferred warming after compaction
+  DEFERRED_WARM_BLOCKS_COUNT,
+  // # of bytes inserted into cache via deferred warming after compaction
+  DEFERRED_WARM_BLOCKS_BYTES,
+  // # of warmed blocks that survived insertion (still in cache after insert)
+  DEFERRED_WARM_BLOCKS_SURVIVED,
+  // # of warmed blocks immediately evicted after insertion
+  DEFERRED_WARM_BLOCKS_EVICTED,
+  // # of unique warmed blocks that were actually hit by subsequent cache lookups
+  DEFERRED_WARM_BLOCKS_HIT,
+
   TICKER_ENUM_MAX
 };
 

@@ -15,6 +15,7 @@
 #include "db/compaction/compaction_iterator.h"
 #include "db/internal_stats.h"
 #include "db/output_validator.h"
+#include "table/block_based/deferred_warm_blocks.h"
 
 namespace ROCKSDB_NAMESPACE {
 
@@ -188,10 +189,27 @@ class CompactionOutputs {
     return worker_cpu_micros_ + (builder_ ? builder_->GetWorkerCPUMicros() : 0);
   }
 
+  // Release deferred warm blocks from the current builder before reset.
+  std::vector<DeferredCacheBlock> ReleaseDeferredBlocks() {
+    if (builder_) {
+      return builder_->ReleaseDeferredBlocks();
+    }
+    return {};
+  }
+
   void ResetBuilder() {
     builder_.reset();
     current_output_file_size_ = 0;
   }
+
+  // Forward DeferredWarmBlocks pointer to the builder for inline reservation.
+  void SetBuilderDeferredWarmBlocks(DeferredWarmBlocks* dwb) {
+    if (builder_) {
+      builder_->SetDeferredWarmBlocks(dwb);
+    }
+  }
+
+  DeferredWarmBlocks& GetDeferredWarmBlocks() { return deferred_warm_blocks_; }
 
   // Add range deletions from the range_del_agg_ to the current output file.
   // Input parameters, `range_tombstone_lower_bound_` and current output's
@@ -397,6 +415,9 @@ class CompactionOutputs {
   // range tombstone added to output file within each subcompaction is in
   // increasing key range.
   std::vector<size_t> level_ptrs_;
+
+  // Deferred warm blocks collected from output files for this output level.
+  DeferredWarmBlocks deferred_warm_blocks_;
 };
 
 // helper struct to concatenate the last level and proximal level outputs

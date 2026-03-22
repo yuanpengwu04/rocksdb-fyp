@@ -296,6 +296,16 @@ const std::vector<std::pair<Tickers, std::string>> TickersNameMap = {
     {PREFETCH_MEMORY_BYTES_RELEASED, "rocksdb.prefetch.memory.bytes.released"},
     {PREFETCH_MEMORY_REQUESTS_BLOCKED,
      "rocksdb.prefetch.memory.requests.blocked"},
+    {DEFERRED_WARM_BLOCKS_COUNT,
+     "rocksdb.deferred.warm.blocks.count"},
+    {DEFERRED_WARM_BLOCKS_BYTES,
+     "rocksdb.deferred.warm.blocks.bytes"},
+    {DEFERRED_WARM_BLOCKS_SURVIVED,
+     "rocksdb.deferred.warm.blocks.survived"},
+    {DEFERRED_WARM_BLOCKS_EVICTED,
+     "rocksdb.deferred.warm.blocks.evicted"},
+    {DEFERRED_WARM_BLOCKS_HIT,
+     "rocksdb.deferred.warm.blocks.hit"},
 };
 
 const std::vector<std::pair<Histograms, std::string>> HistogramsNameMap = {

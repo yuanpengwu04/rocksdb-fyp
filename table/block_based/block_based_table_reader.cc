@@ -2094,6 +2094,15 @@ WithBlocklikeCheck<Status, TBlocklike> BlockBasedTable::RetrieveBlock(
       if (is_cache_hit) {
         *is_cache_hit = true;
       }
+
+      if constexpr (std::is_base_of_v<Block, TBlocklike>) {
+        if (auto* block = out_parsed_block->GetValue()) {
+          if (block->GetAndResetDeferredWarm()) {
+            RecordTick(rep_->ioptions.stats, DEFERRED_WARM_BLOCKS_HIT);
+          }
+        }
+      }
+
       return s;
     }
   }

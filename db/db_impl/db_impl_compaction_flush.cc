@@ -1680,7 +1680,8 @@ Status DBImpl::CompactFilesImpl(
   }
 
   bool compaction_released = false;
-  Status status = compaction_job.Install(&compaction_released);
+  CacheWarmingTask warming_task;
+  Status status = compaction_job.Install(&compaction_released, &warming_task);
   if (!compaction_released) {
     c->ReleaseCompactionFiles(s);
   }
@@ -1703,12 +1704,16 @@ Status DBImpl::CompactFilesImpl(
   ReleaseFileNumberFromPendingOutputs(pending_outputs_inserted_elem);
 
   mutex_.Unlock();
+  if (status.ok()) {
+    TEST_SYNC_POINT("DBImpl::CompactFilesImpl:BeforeWarmDeferredBlocks");
+    warming_task.Run();
+    TEST_SYNC_POINT("DBImpl::CompactFilesImpl:AfterWarmDeferredBlocks");
+  }
   if (compaction_job_info != nullptr) {
     BuildCompactionJobInfo(cfd, c.get(), s, compaction_job_stats,
                            job_context->job_id, compaction_job_info);
   }
   mutex_.Lock();
-
   if (status.ok()) {
     // Done
   } else if (status.IsColumnFamilyDropped() || status.IsShutdownInProgress()) {
@@ -4411,11 +4416,19 @@ Status DBImpl::BackgroundCompaction(bool* made_progress,
       ReleaseOptionsFileNumber(min_options_file_number_elem);
     }
 
-    status = compaction_job.Install(&compaction_released);
+    CacheWarmingTask warming_task;
+    status = compaction_job.Install(&compaction_released, &warming_task);
     io_s = compaction_job.io_status();
     if (status.ok()) {
       InstallSuperVersionAndScheduleWork(
           c->column_family_data(), job_context->superversion_contexts.data());
+      mutex_.Unlock();
+      TEST_SYNC_POINT(
+          "DBImpl::BackgroundCompaction:BeforeWarmDeferredBlocks");
+      warming_task.Run();
+      TEST_SYNC_POINT(
+          "DBImpl::BackgroundCompaction:AfterWarmDeferredBlocks");
+      mutex_.Lock();
     }
     *made_progress = true;
     TEST_SYNC_POINT_CALLBACK("DBImpl::BackgroundCompaction:AfterCompaction",

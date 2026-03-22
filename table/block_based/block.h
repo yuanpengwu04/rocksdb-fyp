@@ -253,6 +253,14 @@ class Block {
   // For TypedCacheInterface
   const Slice& ContentSlice() const { return contents_.data; }
 
+  void SetDeferredWarm(bool deferred_warm) {
+    is_deferred_warm_.store(deferred_warm, std::memory_order_relaxed);
+  }
+
+  bool GetAndResetDeferredWarm() {
+    return is_deferred_warm_.exchange(false, std::memory_order_relaxed);
+  }
+
   // Initializes per key-value checksum protection.
   // After this method is called, each DataBlockIterator returned
   // by NewDataIterator will verify per key-value checksum for any key it read.
@@ -299,6 +307,7 @@ class Block {
   uint32_t block_restart_interval_{0};
   uint8_t protection_bytes_per_key_{0};
   DataBlockHashIndex data_block_hash_index_;
+  std::atomic<bool> is_deferred_warm_{false};
 };
 
 // A `BlockIter` iterates over the entries in a `Block`'s data buffer. The

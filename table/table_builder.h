@@ -24,6 +24,7 @@
 #include "rocksdb/table_properties.h"
 #include "table/unique_id_impl.h"
 #include "trace_replay/block_cache_tracer.h"
+#include "table/block_based/deferred_warm_blocks.h"
 #include "util/cast_util.h"
 
 namespace ROCKSDB_NAMESPACE {
@@ -256,6 +257,12 @@ class TableBuilder {
   // the CPU microseconds used. 0 = no work outside calling thread, or not
   // supported.
   virtual uint64_t GetWorkerCPUMicros() const { return 0; }
+
+  virtual std::vector<DeferredCacheBlock> ReleaseDeferredBlocks() { return {}; }
+
+  // Set the DeferredWarmBlocks for inline cache reservation updates.
+  // Called after creation for compaction builders. Default is no-op.
+  virtual void SetDeferredWarmBlocks(DeferredWarmBlocks* /*dwb*/) {}
 };
 
 }  // namespace ROCKSDB_NAMESPACE

@@ -11,6 +11,7 @@
 
 #include <algorithm>
 #include <cinttypes>
+#include <chrono>
 #include <memory>
 #include <optional>
 #include <set>
@@ -52,6 +53,7 @@
 #include "rocksdb/table.h"
 #include "rocksdb/utilities/options_type.h"
 #include "table/format.h"
+#include "table/block_based/block_cache.h"
 #include "table/merging_iterator.h"
 #include "table/meta_blocks.h"
 #include "table/table_builder.h"
@@ -1113,7 +1115,8 @@ Status CompactionJob::Run() {
   return status;
 }
 
-Status CompactionJob::Install(bool* compaction_released) {
+Status CompactionJob::Install(bool* compaction_released,
+                              CacheWarmingTask* warming_task) {
   assert(compact_);
 
   AutoThreadOperationStageUpdater stage_updater(
@@ -1278,8 +1281,145 @@ Status CompactionJob::Install(bool* compaction_released) {
            << pl_stats.bytes_written_blob;
   }
 
+  // Fill the warming task with deferred blocks before cleaning up.
+  if (status.ok() && warming_task && compact_) {
+    const auto* bbt_opts = compact_->compaction->mutable_cf_options()
+                               .table_factory->GetOptions<
+                                   BlockBasedTableOptions>();
+    if (bbt_opts && bbt_opts->block_cache) {
+      warming_task->bbt_block_cache = bbt_opts->block_cache.get();
+      warming_task->bbt_opts = bbt_opts;
+      warming_task->ioptions = &compact_->compaction->immutable_options();
+      warming_task->block_protection_bytes_per_key =
+          compact_->compaction->mutable_cf_options()
+              .block_protection_bytes_per_key;
+      warming_task->user_comparator =
+          compact_->compaction->column_family_data()
+              ->internal_comparator()
+              .user_comparator();
+      warming_task->stats = stats_;
+
+      for (auto& sc : compact_->sub_compact_states) {
+        for (bool proximal : {false, true}) {
+          if (proximal &&
+              !compact_->compaction->SupportsPerKeyPlacement()) {
+            continue;
+          }
+          auto& dwb = sc.Outputs(proximal)->GetDeferredWarmBlocks();
+          if (!dwb.GetFileBlocks().empty()) {
+            warming_task->deferred_blocks.push_back(std::move(dwb));
+          }
+        }
+      }
+    }
+  }
+
   CleanupCompaction();
   return status;
+}
+
+void CacheWarmingTask::Run() {
+  if (!bbt_block_cache || deferred_blocks.empty()) {
+    return;
+  }
+
+  auto* helper = GetCacheItemHelper(BlockType::kData);
+  if (!helper) {
+    return;
+  }
+
+  auto warm_start = std::chrono::steady_clock::now();
+  uint64_t blocks_inserted = 0;
+  uint64_t bytes_inserted = 0;
+  uint64_t insert_failures = 0;
+  uint64_t survived = 0;
+  uint64_t evicted_immediately = 0;
+
+  // Log cache state BEFORE warming.
+  size_t usage_before = bbt_block_cache->GetUsage();
+  size_t capacity = bbt_block_cache->GetCapacity();
+  size_t occupancy_before = bbt_block_cache->GetOccupancyCount();
+  ROCKS_LOG_INFO(ioptions->logger,
+                 "[DeferredWarming] BEFORE: cache_usage=%.1f MB, "
+                 "cache_capacity=%.1f MB, occupancy=%zu",
+                 usage_before / (1024.0 * 1024.0),
+                 capacity / (1024.0 * 1024.0), occupancy_before);
+
+  BlockCreateContext create_ctx(
+      bbt_opts, ioptions, ioptions->stats, /*decompressor=*/nullptr,
+      block_protection_bytes_per_key, user_comparator);
+
+  BlockCacheInterface<Block_kData> cache_iface(bbt_block_cache);
+
+  for (auto& dwb : deferred_blocks) {
+    for (auto& file_blocks : dwb.GetFileBlocks()) {
+      if (file_blocks.reserved_charge > 0) {
+        dwb.UpdateCacheReservation(file_blocks.reserved_charge,
+                                   /*increase=*/false);
+      }
+      for (auto& deferred : file_blocks.blocks) {
+        std::unique_ptr<Block_kData> block_ptr;
+        create_ctx.Create(&block_ptr, std::move(deferred.block_contents));
+        if (block_ptr) {
+          block_ptr->SetDeferredWarm(true);
+          size_t charge = block_ptr->ApproximateMemoryUsage();
+          auto s = cache_iface.Insert(deferred.cache_key.AsSlice(),
+                                      block_ptr.release(), charge,
+                                      /*handle=*/nullptr, Cache::Priority::LOW);
+          RecordTick(stats, DEFERRED_WARM_BLOCKS_COUNT);
+          RecordTick(stats, DEFERRED_WARM_BLOCKS_BYTES, charge);
+          blocks_inserted++;
+          bytes_inserted += charge;
+          // Check if the block survived insertion (wasn't immediately evicted).
+          if (s.ok()) {
+            auto handle =
+                cache_iface.LookupFull(deferred.cache_key.AsSlice(),
+                                       /*create_context=*/nullptr,
+                                       Cache::Priority::LOW, stats,
+                                       /*lowest_used_cache_tier=*/
+                                       CacheTier::kNonVolatileBlockTier);
+            if (handle) {
+              RecordTick(stats, DEFERRED_WARM_BLOCKS_SURVIVED);
+              survived++;
+              cache_iface.get()->Release(handle);
+            } else {
+              RecordTick(stats, DEFERRED_WARM_BLOCKS_EVICTED);
+              evicted_immediately++;
+            }
+          } else {
+            insert_failures++;
+          }
+        }
+      }
+      file_blocks.blocks.clear();
+    }
+  }
+  deferred_blocks.clear();
+
+  // Log cache state AFTER warming.
+  size_t usage_after = bbt_block_cache->GetUsage();
+  size_t occupancy_after = bbt_block_cache->GetOccupancyCount();
+
+  auto warm_end = std::chrono::steady_clock::now();
+  auto warm_us = std::chrono::duration_cast<std::chrono::microseconds>(
+                     warm_end - warm_start)
+                     .count();
+  ROCKS_LOG_INFO(ioptions->logger,
+                 "[DeferredWarming] Warmed %" PRIu64 " blocks (%" PRIu64
+                 " bytes, %.2f MB) in %" PRId64 " us (%.3f ms). "
+                 "survived=%" PRIu64 " evicted=%" PRIu64
+                 " insert_fail=%" PRIu64,
+                 blocks_inserted, bytes_inserted,
+                 bytes_inserted / (1024.0 * 1024.0), (int64_t)warm_us,
+                 warm_us / 1000.0, survived, evicted_immediately,
+                 insert_failures);
+  ROCKS_LOG_INFO(ioptions->logger,
+                 "[DeferredWarming] AFTER: cache_usage=%.1f MB (delta=%.1f MB),"
+                 " occupancy=%zu (delta=%zd)",
+                 usage_after / (1024.0 * 1024.0),
+                 (usage_after - usage_before) / (1024.0 * 1024.0),
+                 occupancy_after,
+                 (ssize_t)(occupancy_after - occupancy_before));
 }
 
 void CompactionJob::NotifyOnSubcompactionBegin(
@@ -2152,6 +2292,15 @@ Status CompactionJob::FinishCompactionOutputFile(
     UpdateSubcompactionProgress(c_iter, next_table_min_key, sub_compact);
     s = PersistSubcompactionProgress(sub_compact);
   }
+  // Release deferred warm blocks from the builder before resetting it.
+  // Cache reservation and charge tracking handled inline by builder + DeferredWarmBlocks.
+  if (s.ok()) {
+    auto deferred_blocks = outputs.ReleaseDeferredBlocks();
+    if (!deferred_blocks.empty()) {
+      outputs.GetDeferredWarmBlocks().AddFileBlocks(
+          std::move(deferred_blocks));
+    }
+  }
   outputs.ResetBuilder();
   return s;
 }
@@ -2506,7 +2655,29 @@ Status CompactionJob::OpenCompactionOutputFile(SubcompactionState* sub_compact,
       sub_compact->compaction->max_output_file_size(), file_number,
       proximal_after_seqno_ /*last_level_inclusive_max_seqno_threshold*/);
 
+  // Init deferred warm blocks reservation on first file, pass to builder.
+  auto& deferred_warm = outputs.GetDeferredWarmBlocks();
+  if (!deferred_warm.IsReservationInitialized()) {
+    const auto* bbt_opts = sub_compact->compaction->mutable_cf_options()
+                               .table_factory->GetOptions<
+                                   BlockBasedTableOptions>();
+    if (bbt_opts && bbt_opts->block_cache) {
+      // Lazily create the shared budget on first sub-compaction init.
+      if (!deferred_warm_budget_) {
+        deferred_warm_budget_ = std::make_shared<DeferredWarmBudget>(
+            bbt_opts->block_cache->GetCapacity(),
+            DeferredWarmBlocks::kMaxCacheFraction);
+      }
+      deferred_warm.InitCacheReservation(bbt_opts->block_cache,
+                                         deferred_warm_budget_);
+    }
+  }
   outputs.NewBuilder(tboptions);
+
+  // Set DeferredWarmBlocks on the builder for inline cache reservation.
+  if (deferred_warm.IsReservationInitialized()) {
+    outputs.SetBuilderDeferredWarmBlocks(&deferred_warm);
+  }
 
   LogFlush(db_options_.info_log);
   return s;

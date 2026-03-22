@@ -24,6 +24,7 @@
 #include "rocksdb/table.h"
 #include "table/meta_blocks.h"
 #include "table/table_builder.h"
+#include "table/block_based/deferred_warm_blocks.h"
 #include "util/atomic.h"
 #include "util/compression.h"
 
@@ -118,6 +119,10 @@ class BlockBasedTableBuilder : public TableBuilder {
                                    uint64_t oldest_ancestor_time) override;
 
   uint64_t GetWorkerCPUMicros() const override;
+
+  std::vector<DeferredCacheBlock> ReleaseDeferredBlocks() override;
+
+  void SetDeferredWarmBlocks(DeferredWarmBlocks* dwb) override;
 
  private:
   bool ok() const;

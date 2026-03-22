@@ -877,6 +877,8 @@ struct BlockBasedTableBuilder::Rep {
 
   TableProperties props;
 
+  std::vector<BlockContents> deferred_warm_blocks;
+
   // States of the builder.
   //
   // - `kBuffered`: This is the initial state where zero or more data blocks are
@@ -940,6 +942,15 @@ struct BlockBasedTableBuilder::Rep {
   bool warm_current_data_block = false;
   // Whether this builder should prepopulate hot compaction output blocks.
   bool warm_compaction_output = false;
+
+  // Deferred blocks to be warmed in cache after compaction install.
+  std::vector<DeferredCacheBlock> deferred_warm_blocks_;
+
+  // Pointer to DeferredWarmBlocks for inline cache reservation updates.
+  // Non-null only during compaction when block_cache is available.
+  DeferredWarmBlocks* deferred_warm_blocks_ptr_ = nullptr;
+  // Set to true if inline reservation failed; stops further collection.
+  bool deferred_collection_stopped_ = false;
 
   // See class Footer
   uint32_t base_context_checksum;
@@ -1508,6 +1519,7 @@ void BlockBasedTableBuilder::SetNextKeyCacheHit(bool is_cache_hit) {
   rep_->next_key_is_cache_hit = is_cache_hit;
 }
 
+
 void BlockBasedTableBuilder::Add(const Slice& ikey, const Slice& value) {
   Rep* r = rep_.get();
   assert(rep_->state != Rep::State::kClosed);
@@ -1623,18 +1635,13 @@ void BlockBasedTableBuilder::Flush(const Slice* first_key_in_next_block) {
   Slice uncompressed_block_data = r->data_block.Finish();
 
   // Decide whether to prepopulate this data block into the cache.
-  // A block is considered hot if >= 50% of its input bytes were cache hits.
+  // A block is considered hot if >= 70% of its input bytes were cache hits.
   r->warm_current_data_block = false;
-  // if (r->warm_compaction_output && r->block_data_bytes > 0) {
-  //   r->warm_current_data_block =
-  //       (r->cache_hit_bytes * 2 >= r->block_data_bytes);
-  // }
-
-  // Warm block only if >= 30% of input bytes were cache hits
   if (r->warm_compaction_output && r->block_data_bytes > 0) {
     r->warm_current_data_block =
-        (r->cache_hit_bytes * 10 >= r->block_data_bytes * 3);
+        (r->cache_hit_bytes * 10 >= r->block_data_bytes * 2);
   }
+
   // Reset per-block counters for the next data block.
   r->cache_hit_bytes = 0;
   r->block_data_bytes = 0;
@@ -2173,11 +2180,28 @@ IOStatus BlockBasedTableBuilder::WriteMaybeCompressedBlockImpl(
     }
   }
 
-  if (r->warm_cache || (is_data_block && r->warm_current_data_block)) {
+  if (r->warm_cache) {
     io_s = status_to_io_status(
         InsertBlockInCacheHelper(*uncompressed_block_data, handle, block_type));
     if (UNLIKELY(!io_s.ok())) {
       return io_s;
+    }
+  }
+
+  if (r->warm_compaction_output && is_data_block &&
+      r->warm_current_data_block && r->deferred_warm_blocks_ptr_ &&
+      !r->deferred_collection_stopped_) {
+    BlockContents contents(
+        AllocateAndCopyBlock(*uncompressed_block_data,
+                             r->table_options.block_cache->memory_allocator()),
+        uncompressed_block_data->size());
+    Status rs = r->deferred_warm_blocks_ptr_->UpdateCacheReservation(
+        contents.data.size(), /*increase=*/true);
+    if (rs.ok()) {
+      CacheKey key = BlockBasedTable::GetCacheKey(r->base_cache_key, *handle);
+      r->deferred_warm_blocks_.push_back({key, std::move(contents)});
+    } else {
+      r->deferred_collection_stopped_ = true;
     }
   }
 
@@ -2911,6 +2935,15 @@ uint64_t BlockBasedTableBuilder::EstimatedFileSize() const {
   } else {
     return FileSize();
   }
+}
+
+std::vector<DeferredCacheBlock> BlockBasedTableBuilder::ReleaseDeferredBlocks() {
+  return std::move(rep_->deferred_warm_blocks_);
+}
+
+void BlockBasedTableBuilder::SetDeferredWarmBlocks(DeferredWarmBlocks* dwb) {
+  rep_->deferred_warm_blocks_ptr_ = dwb;
+  rep_->deferred_collection_stopped_ = false;
 }
 
 uint64_t BlockBasedTableBuilder::EstimatedTailSize() const {

@@ -466,6 +466,79 @@ TEST_F(DBBlockCacheTest, WarmCacheWithDataBlocksDuringFlush) {
             options.statistics->getTickerCount(BLOCK_CACHE_DATA_ADD));
 }
 
+TEST_F(DBBlockCacheTest, DeferredWarmBlocksDuringCompaction) {
+  Options options = CurrentOptions();
+  options.create_if_missing = true;
+  options.statistics = ROCKSDB_NAMESPACE::CreateDBStatistics();
+  // Disable auto compaction so we can manually trigger it.
+  options.disable_auto_compactions = true;
+
+  BlockBasedTableOptions table_options;
+  table_options.block_cache = NewLRUCache(1 << 25, 0, false);
+  table_options.cache_index_and_filter_blocks = false;
+  // Do NOT prepopulate during flush — we want to isolate compaction warming.
+  table_options.prepopulate_block_cache =
+      BlockBasedTableOptions::PrepopulateBlockCache::kDisable;
+  // Enable deferred warming for compaction output.
+  table_options.warm_compaction_output = true;
+  options.table_factory.reset(NewBlockBasedTableFactory(table_options));
+  DestroyAndReopen(options);
+
+  auto st = options.statistics;
+
+  // Write data into two L0 files so compaction merges them.
+  // We write the same keys twice to ensure the files OVERLAP in key range,
+  // which prevents Compaction from doing a "Trivial Move" (which skips rewriting).
+  std::string value(kValueSize, 'a');
+  for (size_t i = 0; i < kNumBlocks; i++) {
+    ASSERT_OK(Put(std::to_string(i), value));
+  }
+  ASSERT_OK(Flush());
+  for (size_t i = 0; i < kNumBlocks; i++) {
+    ASSERT_OK(Put(std::to_string(i), "b" + value)); // new value
+  }
+  ASSERT_OK(Flush());
+
+  // Prepopulate is disabled, so flush should NOT warm data blocks.
+  ASSERT_EQ(0, st->getTickerCount(BLOCK_CACHE_DATA_ADD));
+  ASSERT_EQ(0, st->getTickerCount(DEFERRED_WARM_BLOCKS_COUNT));
+  ASSERT_EQ(0, st->getTickerCount(DEFERRED_WARM_BLOCKS_BYTES));
+
+  // Clear cache to ensure no stale entries.
+  table_options.block_cache->EraseUnRefEntries();
+
+  // Read all keys to load them into the block cache.
+  // The 'warm_compaction_output' feature uses predictive warming based on the
+  // cache hit rate of the input blocks. So we MUST have cache hits for the inputs
+  // for the output blocks to trigger warming.
+  for (size_t i = 0; i < kNumBlocks; i++) {
+    ASSERT_EQ("b" + value, Get(std::to_string(i)));
+  }
+
+  // Trigger manual compaction — this should produce deferred warm blocks.
+  CompactRangeOptions cro;
+  cro.bottommost_level_compaction = BottommostLevelCompaction::kForceOptimized;
+  ASSERT_OK(db_->CompactRange(cro, /*begin=*/nullptr, /*end=*/nullptr));
+
+  // After compaction, deferred warming should have inserted blocks.
+  uint64_t warm_count = st->getTickerCount(DEFERRED_WARM_BLOCKS_COUNT);
+  uint64_t warm_bytes = st->getTickerCount(DEFERRED_WARM_BLOCKS_BYTES);
+  ASSERT_GT(warm_count, 0);
+  ASSERT_GT(warm_bytes, 0);
+
+  // Now read all keys — they should all be cache HITS, no misses.
+  uint64_t data_miss_before = st->getTickerCount(BLOCK_CACHE_DATA_MISS);
+  uint64_t data_hit_before = st->getTickerCount(BLOCK_CACHE_DATA_HIT);
+  for (size_t i = 0; i < kNumBlocks; i++) {
+    ASSERT_EQ("b" + value, Get(std::to_string(i)));
+  }
+  uint64_t data_miss_after = st->getTickerCount(BLOCK_CACHE_DATA_MISS);
+  uint64_t data_hit_after = st->getTickerCount(BLOCK_CACHE_DATA_HIT);
+
+  // All reads should have hit the cache (blocks were warmed).
+  ASSERT_EQ(data_miss_before, data_miss_after);
+  ASSERT_GT(data_hit_after, data_hit_before);
+}
 // This test cache data, index and filter blocks during flush.
 class DBBlockCacheTest1 : public DBTestBase,
                           public ::testing::WithParamInterface<uint32_t> {
