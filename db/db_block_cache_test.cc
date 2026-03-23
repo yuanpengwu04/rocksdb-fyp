@@ -466,6 +466,77 @@ TEST_F(DBBlockCacheTest, WarmCacheWithDataBlocksDuringFlush) {
             options.statistics->getTickerCount(BLOCK_CACHE_DATA_ADD));
 }
 
+// Test that compaction output data blocks are warmed into the dedicated
+// warm_block_cache instead of the main block_cache, and that reads
+// successfully find them there (recorded as WARM_CACHE_HIT).
+TEST_F(DBBlockCacheTest, WarmBlockCacheDuringCompaction) {
+  Options options = CurrentOptions();
+  options.create_if_missing = true;
+  options.statistics = ROCKSDB_NAMESPACE::CreateDBStatistics();
+  // Disable auto compaction so we control when compaction happens.
+  options.disable_auto_compactions = true;
+  options.num_levels = 4;
+
+  BlockBasedTableOptions table_options;
+  // Main block cache — large enough to hold all data.
+  auto main_cache = NewLRUCache(1 << 25, 0, false);
+  table_options.block_cache = main_cache;
+  // Dedicated warm block cache.
+  auto warm_cache = NewLRUCache(1 << 25, 0, false);
+  table_options.warm_block_cache = warm_cache;
+  table_options.cache_index_and_filter_blocks = false;
+  // Also enable flush prepopulate so data is in cache -> compaction input
+  // blocks are cache hits -> satisfies the hot block threshold.
+  table_options.prepopulate_block_cache =
+      BlockBasedTableOptions::PrepopulateBlockCache::kFlushOnly;
+  options.table_factory.reset(NewBlockBasedTableFactory(table_options));
+  DestroyAndReopen(options);
+
+  auto st = options.statistics;
+
+  // Step 1: Write data via multiple flushes. With kFlushOnly prepopulate,
+  // all data blocks are inserted into the main block_cache during flush.
+  std::string value(kValueSize, 'a');
+  for (size_t i = 1; i <= kNumBlocks; i++) {
+    ASSERT_OK(Put(std::to_string(i), value));
+    ASSERT_OK(Flush());
+  }
+  // Verify data blocks are in main cache (from flush prepopulate).
+  ASSERT_EQ(kNumBlocks, st->getTickerCount(BLOCK_CACHE_DATA_ADD));
+
+  // Read all keys to ensure they're in the main block cache (cache hits).
+  for (size_t i = 1; i <= kNumBlocks; i++) {
+    ASSERT_EQ(value, Get(std::to_string(i)));
+  }
+  ASSERT_EQ(0, st->getTickerCount(WARM_CACHE_HIT));
+
+  // Step 2: Trigger compaction. Since input data blocks are in the main
+  // block_cache (cache hits), the compaction output data blocks should be
+  // considered "hot" and inserted into warm_block_cache.
+  size_t warm_usage_before = warm_cache->GetUsage();
+  ASSERT_EQ(warm_usage_before, 0);
+
+  CompactRangeOptions cro;
+  cro.bottommost_level_compaction = BottommostLevelCompaction::kForceOptimized;
+  ASSERT_OK(db_->CompactRange(cro, /*begin=*/nullptr, /*end=*/nullptr));
+  ASSERT_OK(dbfull()->TEST_WaitForCompact());
+
+  // Warm cache should now have data in it from the compaction output.
+  size_t warm_usage_after = warm_cache->GetUsage();
+  ASSERT_GT(warm_usage_after, 0);
+
+  // Step 3: Evict data blocks from the main block cache so that reads
+  // must fall through to the warm_block_cache.
+  main_cache->EraseUnRefEntries();
+
+  // Step 4: Read a key. It should miss main cache but hit warm_block_cache.
+  st->setTickerCount(BLOCK_CACHE_DATA_MISS, 0);
+  st->setTickerCount(WARM_CACHE_HIT, 0);
+
+  ASSERT_EQ(value, Get(std::to_string(1)));
+  ASSERT_GT(st->getTickerCount(WARM_CACHE_HIT), (uint64_t)0);
+}
+
 // This test cache data, index and filter blocks during flush.
 class DBBlockCacheTest1 : public DBTestBase,
                           public ::testing::WithParamInterface<uint32_t> {

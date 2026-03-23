@@ -759,18 +759,19 @@ struct BlockBasedTableOptions {
   // Default: 2
   uint64_t num_file_reads_for_auto_readahead = 2;
 
-  // If true, during compaction, track whether each input key came from a
-  // cache-hit block (hot data). For each output data block, if the majority
-  // of its input bytes were cache hits, the block will be prepopulated into
-  // the block cache after being written. This helps keep frequently accessed
-  // data warm across compactions.
+  // If non-nullptr and capacity > 0, during compaction, track whether each
+  // input key came from a cache-hit block (hot data). For each output data
+  // block, if the majority of its input bytes were cache hits, the block
+  // will be inserted into this dedicated warm cache (NOT the main
+  // block_cache). When a user read misses the main block_cache, the warm
+  // cache is checked; on hit the block is promoted to block_cache.
   //
-  // This parameter can be changed dynamically by
-  // DB::SetOptions({{"block_based_table_factory",
-  //                  "{warm_compaction_output=true;}"}})
+  // This isolates compaction output from the main cache, preventing
+  // hit-rate pollution. The user controls the warm cache size independently.
+  // Setting capacity to 0 at runtime disables warming without restart.
   //
-  // Default: false
-  bool warm_compaction_output = false;
+  // Default: nullptr (no compaction warming)
+  std::shared_ptr<Cache> warm_block_cache = nullptr;
 };
 
 // Table Properties that are specific to block-based table properties.

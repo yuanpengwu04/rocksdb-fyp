@@ -1218,9 +1218,11 @@ struct BlockBasedTableBuilder::Rep {
         warm_cache = false;
     }
 
-    // Enable compaction output warm prepopulation if the option is set
-    // and the table is being created for compaction.
-    if (table_options.warm_compaction_output &&
+    // Enable compaction output warm prepopulation if warm_block_cache is
+    // configured with capacity > 0 and the table is being created for
+    // compaction.
+    if (table_options.warm_block_cache &&
+        table_options.warm_block_cache->GetCapacity() > 0 &&
         reason == TableFileCreationReason::kCompaction) {
       warm_compaction_output = true;
     }
@@ -2174,8 +2176,15 @@ IOStatus BlockBasedTableBuilder::WriteMaybeCompressedBlockImpl(
   }
 
   if (r->warm_cache || (is_data_block && r->warm_current_data_block)) {
+    // Determine target cache: compaction hot data -> warm_block_cache,
+    // everything else -> main block_cache.
+    Cache* target_cache =
+        (is_data_block && r->warm_compaction_output)
+            ? r->table_options.warm_block_cache.get()
+            : r->table_options.block_cache.get();
     io_s = status_to_io_status(
-        InsertBlockInCacheHelper(*uncompressed_block_data, handle, block_type));
+        InsertBlockInCacheHelper(*uncompressed_block_data, handle, block_type,
+                                target_cache));
     if (UNLIKELY(!io_s.ok())) {
       return io_s;
     }
@@ -2289,12 +2298,11 @@ bool BlockBasedTableBuilder::ok() const { return rep_->StatusOk(); }
 
 Status BlockBasedTableBuilder::InsertBlockInCacheHelper(
     const Slice& block_contents, const BlockHandle* handle,
-    BlockType block_type) {
-  Cache* block_cache = rep_->table_options.block_cache.get();
+    BlockType block_type, Cache* target_cache) {
   Status s;
   auto helper =
       GetCacheItemHelper(block_type, rep_->ioptions.lowest_used_cache_tier);
-  if (block_cache && helper && helper->create_cb) {
+  if (target_cache && helper && helper->create_cb) {
     CacheKey key = BlockBasedTable::GetCacheKey(rep_->base_cache_key, *handle);
     size_t charge;
     // NOTE: data blocks (and everything else) will be warmed in decompressed
@@ -2302,7 +2310,7 @@ Status BlockBasedTableBuilder::InsertBlockInCacheHelper(
     // needing a decompressor here (in create_context) is warming the
     // (de)compression dictionary, which will clone and save a dict-based
     // decompressor from the corresponding non-dict decompressor.
-    s = WarmInCache(block_cache, key.AsSlice(), block_contents,
+    s = WarmInCache(target_cache, key.AsSlice(), block_contents,
                     &rep_->create_context, helper, Cache::Priority::LOW,
                     &charge);
     if (LIKELY(s.ok())) {

@@ -1555,6 +1555,63 @@ WithBlocklikeCheck<Status, TBlocklike> BlockBasedTable::GetDataBlockFromCache(
     }
   }
 
+  // If not found in main cache, check the warm_block_cache for data blocks.
+  // On hit, promote (copy) the block into the main block cache.
+  if constexpr (TBlocklike::kBlockType == BlockType::kData) {
+    Cache* warm_cache = rep_->table_options.warm_block_cache.get();
+    if (warm_cache && warm_cache->GetCapacity() > 0 && block_cache) {
+      BlockCacheInterface<TBlocklike> warm_iface{warm_cache};
+      auto warm_handle = warm_iface.LookupFull(
+          cache_key, &rep_->create_context, GetCachePriority<TBlocklike>(),
+          statistics, rep_->ioptions.lowest_used_cache_tier);
+      if (warm_handle) {
+        TBlocklike* warm_value = warm_iface.Value(warm_handle);
+        if (warm_value) {
+          RecordTick(statistics, WARM_CACHE_HIT);
+
+          // Promote: copy the block's raw data, construct a new Block, and
+          // insert it into the main block cache with a pinned handle.
+          Slice block_data(warm_value->data(), warm_value->size());
+          std::unique_ptr<TBlocklike> promoted_block;
+          size_t promoted_charge = 0;
+          rep_->create_context.Create(
+              &promoted_block, &promoted_charge, block_data,
+              CompressionType::kNoCompression,
+              block_cache.get()->memory_allocator());
+
+          if (promoted_block) {
+            typename BlockCacheInterface<TBlocklike>::TypedHandle*
+                main_handle = nullptr;
+            Status promote_s = block_cache.InsertFull(
+                cache_key, promoted_block.get(), promoted_charge,
+                &main_handle, GetCachePriority<TBlocklike>(),
+                rep_->ioptions.lowest_used_cache_tier);
+            if (promote_s.ok() && main_handle) {
+              // Cache took ownership — release the unique_ptr.
+              promoted_block.release();
+              UpdateCacheHitMetrics(TBlocklike::kBlockType, get_context,
+                                   promoted_charge);
+              out_parsed_block->SetCachedValue(
+                  block_cache.Value(main_handle), block_cache.get(),
+                  main_handle);
+              // Release warm handle and erase warm entry.
+              warm_cache->Release(warm_handle);
+              warm_cache->Erase(cache_key);
+              return s;
+            }
+          }
+          // Promotion failed — fall back to serving from warm directly.
+          size_t charge = warm_cache->GetUsage(warm_handle);
+          UpdateCacheHitMetrics(TBlocklike::kBlockType, get_context, charge);
+          out_parsed_block->SetCachedValue(warm_value, warm_cache, warm_handle);
+          warm_cache->Erase(cache_key);
+          return s;
+        }
+        warm_cache->Release(warm_handle);
+      }
+    }
+  }
+
   // If not found, search from the compressed block cache.
   assert(out_parsed_block->IsEmpty());
 

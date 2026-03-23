@@ -161,7 +161,8 @@ class BlockBasedTableBuilder : public TableBuilder {
 
   Status InsertBlockInCacheHelper(const Slice& block_contents,
                                   const BlockHandle* handle,
-                                  BlockType block_type);
+                                  BlockType block_type,
+                                  Cache* target_cache);
 
   Status InsertBlockInCompressedCache(const Slice& block_contents,
                                       const CompressionType type,

@@ -131,6 +131,8 @@ TEST_F(OptionsSettableTest, BlockBasedTableOptionsAllFieldsSettable) {
        sizeof(std::shared_ptr<const FilterPolicy>)},
       {offsetof(struct BlockBasedTableOptions, user_defined_index_factory),
        sizeof(std::shared_ptr<UserDefinedIndexFactory>)},
+      {offsetof(struct BlockBasedTableOptions, warm_block_cache),
+       sizeof(std::shared_ptr<Cache>)},
   };
 
   // In this test, we catch a new option of BlockBasedTableOptions that is not
@@ -207,8 +209,7 @@ TEST_F(OptionsSettableTest, BlockBasedTableOptionsAllFieldsSettable) {
       "prepopulate_block_cache=kDisable;"
       "initial_auto_readahead_size=0;"
       "num_file_reads_for_auto_readahead=0;"
-      "fail_if_no_udi_on_open=true;"
-      "warm_compaction_output=true",
+      "fail_if_no_udi_on_open=true",
       new_bbto));
 
   ASSERT_EQ(unset_bytes_base,

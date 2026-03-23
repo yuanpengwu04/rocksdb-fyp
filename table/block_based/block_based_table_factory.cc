@@ -420,9 +420,15 @@ static struct BlockBasedTableTypeInfo {
         {"fail_if_no_udi_on_open",
          {offsetof(struct BlockBasedTableOptions, fail_if_no_udi_on_open),
           OptionType::kBoolean, OptionVerificationType::kNormal}},
-        {"warm_compaction_output",
-         {offsetof(struct BlockBasedTableOptions, warm_compaction_output),
-          OptionType::kBoolean, OptionVerificationType::kNormal}},
+        {"warm_block_cache",
+         {offsetof(struct BlockBasedTableOptions, warm_block_cache),
+          OptionType::kUnknown, OptionVerificationType::kNormal,
+          (OptionTypeFlags::kCompareNever | OptionTypeFlags::kDontSerialize),
+          [](const ConfigOptions& opts, const std::string&,
+             const std::string& value, void* addr) {
+            auto* cache = static_cast<std::shared_ptr<Cache>*>(addr);
+            return Cache::CreateFromString(opts, value, cache);
+          }}},
     };
   }
 } block_based_table_type_info;
@@ -977,8 +983,11 @@ std::string BlockBasedTableFactory::GetPrintableOptions() const {
            "  num_file_reads_for_auto_readahead: %" PRIu64 "\n",
            table_options_.num_file_reads_for_auto_readahead);
   ret.append(buffer);
-  snprintf(buffer, kBufferSize, "  warm_compaction_output: %d\n",
-           static_cast<int>(table_options_.warm_compaction_output));
+  snprintf(buffer, kBufferSize, "  warm_block_cache: %s (capacity: %zu)\n",
+           table_options_.warm_block_cache ? "configured" : "nullptr",
+           table_options_.warm_block_cache
+               ? table_options_.warm_block_cache->GetCapacity()
+               : size_t{0});
   ret.append(buffer);
   return ret;
 }

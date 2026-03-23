@@ -583,6 +583,9 @@ enum Tickers : uint32_t {
   // # of prefetch requests that were blocked waiting for memory
   PREFETCH_MEMORY_REQUESTS_BLOCKED,
 
+  // # of blocks promoted from warm_block_cache to main block_cache
+  WARM_CACHE_HIT,
+
   TICKER_ENUM_MAX
 };
 

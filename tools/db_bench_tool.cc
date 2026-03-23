@@ -736,9 +736,11 @@ DEFINE_int64(prepopulate_block_cache, 0,
              "Pre-populate hot/warm blocks in block cache. 0 to disable and 1 "
              "to insert during flush");
 
-DEFINE_bool(warm_compaction_output, false,
-            "Prepopulate hot data blocks into the block cache during "
-            "compaction when their cache hit ratio exceeds 50%%.");
+DEFINE_uint64(warm_cache_size, 0,
+             "Size of the dedicated warm block cache for compaction output. "
+             "0 to disable. When > 0, creates a LRU cache of this size and "
+             "hot compaction data blocks are inserted there instead of the "
+             "main block_cache.");
 
 DEFINE_uint32(uncache_aggressiveness,
               ROCKSDB_NAMESPACE::ColumnFamilyOptions().uncache_aggressiveness,
@@ -4671,8 +4673,10 @@ class Benchmark {
           fprintf(stderr, "Unknown prepopulate block cache mode\n");
       }
       block_based_options.prepopulate_block_cache = prepopulate_block_cache;
-      block_based_options.warm_compaction_output =
-          FLAGS_warm_compaction_output;
+      if (FLAGS_warm_cache_size > 0) {
+        block_based_options.warm_block_cache =
+            NewLRUCache(static_cast<size_t>(FLAGS_warm_cache_size));
+      }
       if (FLAGS_use_data_block_hash_index) {
         block_based_options.data_block_index_type =
             ROCKSDB_NAMESPACE::BlockBasedTableOptions::kDataBlockBinaryAndHash;

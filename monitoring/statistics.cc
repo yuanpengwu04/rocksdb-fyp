@@ -296,6 +296,7 @@ const std::vector<std::pair<Tickers, std::string>> TickersNameMap = {
     {PREFETCH_MEMORY_BYTES_RELEASED, "rocksdb.prefetch.memory.bytes.released"},
     {PREFETCH_MEMORY_REQUESTS_BLOCKED,
      "rocksdb.prefetch.memory.requests.blocked"},
+    {WARM_CACHE_HIT, "rocksdb.warm.cache.hit"},
 };
 
 const std::vector<std::pair<Histograms, std::string>> HistogramsNameMap = {
