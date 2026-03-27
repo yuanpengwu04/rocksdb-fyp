@@ -136,6 +136,10 @@ enum Tickers : uint32_t {
   // # total simulation block cache misses
   SIM_BLOCK_CACHE_MISS,
 
+  WARM_CACHE_HIT,
+  COMPACTION_WARM_BLOCK_COUNT,
+  COMPACTION_TOTAL_BLOCK_COUNT,
+
   // # of memtable hits.
   MEMTABLE_HIT,
   // # of memtable misses.

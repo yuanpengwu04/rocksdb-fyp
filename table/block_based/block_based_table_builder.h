@@ -117,6 +117,9 @@ class BlockBasedTableBuilder : public TableBuilder {
   void SetSeqnoTimeTableProperties(const SeqnoToTimeMapping& relevant_mapping,
                                    uint64_t oldest_ancestor_time) override;
 
+  std::vector<std::pair<Cache*, Cache::Handle*>>
+  TakePinnedWarmHandles() override;
+
   uint64_t GetWorkerCPUMicros() const override;
 
  private:
@@ -161,7 +164,8 @@ class BlockBasedTableBuilder : public TableBuilder {
 
   Status InsertBlockInCacheHelper(const Slice& block_contents,
                                   const BlockHandle* handle,
-                                  BlockType block_type);
+                                  BlockType block_type,
+                                  bool pin_handle = false);
 
   Status InsertBlockInCompressedCache(const Slice& block_contents,
                                       const CompressionType type,

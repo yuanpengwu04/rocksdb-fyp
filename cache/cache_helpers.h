@@ -136,4 +136,16 @@ Status WarmInCache(Cache* cache, const Slice& key, const Slice& saved,
                    Cache::Priority priority = Cache::Priority::LOW,
                    size_t* out_charge = nullptr);
 
+// Like WarmInCache, but returns a pinned handle via `out_handle`.
+// The caller must call cache->Release(out_handle) when done.
+// This is used for compaction warm-up: blocks are pinned during compaction
+// and released after the new version is installed.
+Status WarmInCacheWithHandle(Cache* cache, const Slice& key,
+                             const Slice& saved,
+                             Cache::CreateContext* create_context,
+                             const Cache::CacheItemHelper* helper,
+                             Cache::Handle** out_handle,
+                             Cache::Priority priority = Cache::Priority::LOW,
+                             size_t* out_charge = nullptr);
+
 }  // namespace ROCKSDB_NAMESPACE

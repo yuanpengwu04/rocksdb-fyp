@@ -60,6 +60,12 @@ Status CompactionOutputs::Finish(
   stats_.num_output_files = static_cast<int>(outputs_.size());
   worker_cpu_micros_ += builder_->GetWorkerCPUMicros();
 
+  // Collect any pinned warm cache handles from the builder.
+  auto warm_handles = builder_->TakePinnedWarmHandles();
+  pinned_warm_handles_.insert(pinned_warm_handles_.end(),
+                              std::make_move_iterator(warm_handles.begin()),
+                              std::make_move_iterator(warm_handles.end()));
+
   return s;
 }
 

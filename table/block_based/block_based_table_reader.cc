@@ -1549,6 +1549,12 @@ WithBlocklikeCheck<Status, TBlocklike> BlockBasedTable::GetDataBlockFromCache(
       if (value) {
         UpdateCacheHitMetrics(TBlocklike::kBlockType, get_context,
                               block_cache.get()->GetUsage(cache_handle));
+        
+        if constexpr (std::is_same_v<TBlocklike, Block_kData>) {
+          if (value->ConsumeWarmed()) {
+            RecordTick(statistics, WARM_CACHE_HIT);
+          }
+        }
       }
       out_parsed_block->SetCachedValue(value, block_cache.get(), cache_handle);
       return s;

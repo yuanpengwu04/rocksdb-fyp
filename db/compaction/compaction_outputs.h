@@ -15,6 +15,7 @@
 #include "db/compaction/compaction_iterator.h"
 #include "db/internal_stats.h"
 #include "db/output_validator.h"
+#include "rocksdb/cache.h"
 
 namespace ROCKSDB_NAMESPACE {
 
@@ -397,6 +398,26 @@ class CompactionOutputs {
   // range tombstone added to output file within each subcompaction is in
   // increasing key range.
   std::vector<size_t> level_ptrs_;
+
+  // Pinned warm cache handles collected from builders.
+  // Released after CompactionJob::Install() installs the new version.
+  std::vector<std::pair<Cache*, Cache::Handle*>> pinned_warm_handles_;
+
+ public:
+  // Move pinned warm handles out of this object.
+  std::vector<std::pair<Cache*, Cache::Handle*>> TakePinnedWarmHandles() {
+    return std::move(pinned_warm_handles_);
+  }
+
+  // Release all pinned warm handles.
+  void ReleasePinnedWarmHandles() {
+    for (auto& [cache, handle] : pinned_warm_handles_) {
+      if (handle) {
+        cache->Release(handle);
+      }
+    }
+    pinned_warm_handles_.clear();
+  }
 };
 
 // helper struct to concatenate the last level and proximal level outputs

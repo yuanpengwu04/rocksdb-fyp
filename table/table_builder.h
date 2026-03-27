@@ -20,6 +20,7 @@
 #include "db/table_properties_collector.h"
 #include "file/writable_file_writer.h"
 #include "options/cf_options.h"
+#include "rocksdb/cache.h"
 #include "rocksdb/options.h"
 #include "rocksdb/table_properties.h"
 #include "table/unique_id_impl.h"
@@ -256,6 +257,13 @@ class TableBuilder {
   // the CPU microseconds used. 0 = no work outside calling thread, or not
   // supported.
   virtual uint64_t GetWorkerCPUMicros() const { return 0; }
+
+  // Take ownership of any pinned warm cache handles accumulated by the builder.
+  // The caller is responsible for releasing them via cache->Release().
+  virtual std::vector<std::pair<Cache*, Cache::Handle*>>
+  TakePinnedWarmHandles() {
+    return {};
+  }
 };
 
 }  // namespace ROCKSDB_NAMESPACE

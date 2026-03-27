@@ -941,6 +941,9 @@ struct BlockBasedTableBuilder::Rep {
   // Whether this builder should prepopulate hot compaction output blocks.
   bool warm_compaction_output = false;
 
+  // Pinned warm cache handles: held until compaction installs the new version.
+  std::vector<std::pair<Cache*, Cache::Handle*>> pinned_warm_handles;
+
   // See class Footer
   uint32_t base_context_checksum;
 
@@ -1635,6 +1638,13 @@ void BlockBasedTableBuilder::Flush(const Slice* first_key_in_next_block) {
     r->warm_current_data_block =
         (r->cache_hit_bytes * 10 >= r->block_data_bytes * 3);
   }
+  
+  if (r->warm_compaction_output && r->ioptions.stats) {
+    RecordTick(r->ioptions.stats, COMPACTION_TOTAL_BLOCK_COUNT);
+    if (r->warm_current_data_block) {
+      RecordTick(r->ioptions.stats, COMPACTION_WARM_BLOCK_COUNT);
+    }
+  }
   // Reset per-block counters for the next data block.
   r->cache_hit_bytes = 0;
   r->block_data_bytes = 0;
@@ -1852,6 +1862,11 @@ void BlockBasedTableBuilder::WriteBlock(const Slice& uncompressed_block_data,
 
 uint64_t BlockBasedTableBuilder::GetWorkerCPUMicros() const {
   return rep_->worker_cpu_micros.LoadRelaxed();
+}
+
+std::vector<std::pair<Cache*, Cache::Handle*>>
+BlockBasedTableBuilder::TakePinnedWarmHandles() {
+  return std::move(rep_->pinned_warm_handles);
 }
 
 void BlockBasedTableBuilder::BGWorker(WorkingAreaPair& working_area) {
@@ -2174,8 +2189,10 @@ IOStatus BlockBasedTableBuilder::WriteMaybeCompressedBlockImpl(
   }
 
   if (r->warm_cache || (is_data_block && r->warm_current_data_block)) {
+    bool pin_handle = is_data_block && r->warm_current_data_block;
     io_s = status_to_io_status(
-        InsertBlockInCacheHelper(*uncompressed_block_data, handle, block_type));
+        InsertBlockInCacheHelper(*uncompressed_block_data, handle, block_type,
+                                pin_handle));
     if (UNLIKELY(!io_s.ok())) {
       return io_s;
     }
@@ -2289,7 +2306,7 @@ bool BlockBasedTableBuilder::ok() const { return rep_->StatusOk(); }
 
 Status BlockBasedTableBuilder::InsertBlockInCacheHelper(
     const Slice& block_contents, const BlockHandle* handle,
-    BlockType block_type) {
+    BlockType block_type, bool pin_handle) {
   Cache* block_cache = rep_->table_options.block_cache.get();
   Status s;
   auto helper =
@@ -2302,9 +2319,24 @@ Status BlockBasedTableBuilder::InsertBlockInCacheHelper(
     // needing a decompressor here (in create_context) is warming the
     // (de)compression dictionary, which will clone and save a dict-based
     // decompressor from the corresponding non-dict decompressor.
-    s = WarmInCache(block_cache, key.AsSlice(), block_contents,
-                    &rep_->create_context, helper, Cache::Priority::LOW,
-                    &charge);
+    if (pin_handle) {
+      Cache::Handle* out_handle = nullptr;
+      s = WarmInCacheWithHandle(block_cache, key.AsSlice(), block_contents,
+                                &rep_->create_context, helper, &out_handle,
+                                Cache::Priority::LOW, &charge);
+      if (LIKELY(s.ok()) && out_handle) {
+        // Tag the block so user reads can detect it was pre-warmed.
+        auto* block = static_cast<Block*>(block_cache->Value(out_handle));
+        if (block) {
+          block->MarkWarmed();
+        }
+        rep_->pinned_warm_handles.emplace_back(block_cache, out_handle);
+      }
+    } else {
+      s = WarmInCache(block_cache, key.AsSlice(), block_contents,
+                      &rep_->create_context, helper, Cache::Priority::LOW,
+                      &charge);
+    }
     if (LIKELY(s.ok())) {
       BlockBasedTable::UpdateCacheInsertionMetrics(
           block_type, nullptr /*get_context*/, charge, s.IsOkOverwritten(),

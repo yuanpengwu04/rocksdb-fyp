@@ -299,6 +299,16 @@ class Block {
   uint32_t block_restart_interval_{0};
   uint8_t protection_bytes_per_key_{0};
   DataBlockHashIndex data_block_hash_index_;
+
+  // Warm block tracking: set when this block is inserted into cache during
+  // compaction warm output. ConsumeWarmed() returns true exactly once.
+  std::atomic<bool> was_warmed_{false};
+
+ public:
+  void MarkWarmed() { was_warmed_.store(true, std::memory_order_relaxed); }
+  bool ConsumeWarmed() {
+    return was_warmed_.exchange(false, std::memory_order_relaxed);
+  }
 };
 
 // A `BlockIter` iterates over the entries in a `Block`'s data buffer. The
