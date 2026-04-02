@@ -1277,6 +1277,20 @@ Status CompactionJob::Install(bool* compaction_released) {
     stream << "proximal_level_bytes_written_blob"
            << pl_stats.bytes_written_blob;
   }
+  // Release pinned warm cache handles now that the new version is installed.
+  // These blocks were pinned during compaction to prevent eviction before
+  // the version referenced them. After Install, they become normal LRU entries.
+  if (compact_) {
+    for (auto& sc : compact_->sub_compact_states) {
+      for (bool proximal : {false, true}) {
+        if (proximal &&
+            !compact_->compaction->SupportsPerKeyPlacement()) {
+          continue;
+        }
+        sc.Outputs(proximal)->ReleasePinnedWarmHandles();
+      }
+    }
+  }
 
   CleanupCompaction();
   return status;

@@ -941,6 +941,9 @@ struct BlockBasedTableBuilder::Rep {
   // Whether this builder should prepopulate hot compaction output blocks.
   bool warm_compaction_output = false;
 
+  uint64_t total_data_block_count = 0;
+  uint64_t warm_block_count = 0;
+
   // Pinned warm cache handles: held until compaction installs the new version.
   std::vector<std::pair<Cache*, Cache::Handle*>> pinned_warm_handles;
 
@@ -1633,16 +1636,22 @@ void BlockBasedTableBuilder::Flush(const Slice* first_key_in_next_block) {
   //       (r->cache_hit_bytes * 2 >= r->block_data_bytes);
   // }
 
-  // Warm block only if >= 30% of input bytes were cache hits
+  // Warm block only if >= 90% of input bytes were cache hits
   if (r->warm_compaction_output && r->block_data_bytes > 0) {
     r->warm_current_data_block =
-        (r->cache_hit_bytes * 10 >= r->block_data_bytes * 3);
+        (r->cache_hit_bytes * 10 >= r->block_data_bytes * 9);
   }
   
-  if (r->warm_compaction_output && r->ioptions.stats) {
-    RecordTick(r->ioptions.stats, COMPACTION_TOTAL_BLOCK_COUNT);
+  if (r->warm_compaction_output) {
+    r->total_data_block_count++;
     if (r->warm_current_data_block) {
-      RecordTick(r->ioptions.stats, COMPACTION_WARM_BLOCK_COUNT);
+      r->warm_block_count++;
+    }
+    if (r->ioptions.stats) {
+      RecordTick(r->ioptions.stats, COMPACTION_TOTAL_BLOCK_COUNT);
+      if (r->warm_current_data_block) {
+        RecordTick(r->ioptions.stats, COMPACTION_WARM_BLOCK_COUNT);
+      }
     }
   }
   // Reset per-block counters for the next data block.
@@ -2906,6 +2915,12 @@ Status BlockBasedTableBuilder::Finish() {
                    r->props.orig_file_number, last_estimated_tail_size,
                    r->tail_size);
     assert(r->tail_size <= last_estimated_tail_size);
+  }
+
+  // Log warm block stats for this SST file.
+  if (r->warm_compaction_output && r->total_data_block_count > 0) {
+    printf("  SST File %" PRIu64 ": warm_blocks=%" PRIu64 " total_blocks=%" PRIu64 "\n",
+           r->props.orig_file_number, r->warm_block_count, r->total_data_block_count);
   }
 
   return r->GetStatus();
