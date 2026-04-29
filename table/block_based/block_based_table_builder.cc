@@ -1631,15 +1631,11 @@ void BlockBasedTableBuilder::Flush(const Slice* first_key_in_next_block) {
   // Decide whether to prepopulate this data block into the cache.
   // A block is considered hot if >= 50% of its input bytes were cache hits.
   r->warm_current_data_block = false;
-  // if (r->warm_compaction_output && r->block_data_bytes > 0) {
-  //   r->warm_current_data_block =
-  //       (r->cache_hit_bytes * 2 >= r->block_data_bytes);
-  // }
 
-  // Warm block only if >= 90% of input bytes were cache hits
+  // Warm block only if >= 85% of input bytes were cache hits
   if (r->warm_compaction_output && r->block_data_bytes > 0) {
     r->warm_current_data_block =
-        (r->cache_hit_bytes * 10 >= r->block_data_bytes * 9);
+        (r->cache_hit_bytes > 0);
   }
   
   if (r->warm_compaction_output) {
@@ -2337,7 +2333,8 @@ Status BlockBasedTableBuilder::InsertBlockInCacheHelper(
         // Tag the block so user reads can detect it was pre-warmed.
         auto* block = static_cast<Block*>(block_cache->Value(out_handle));
         if (block) {
-          block->MarkWarmed();
+          block->MarkWarmedGlobal();
+          block->MarkWarmedData();
         }
         rep_->pinned_warm_handles.emplace_back(block_cache, out_handle);
       }

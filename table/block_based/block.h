@@ -302,12 +302,21 @@ class Block {
 
   // Warm block tracking: set when this block is inserted into cache during
   // compaction warm output. ConsumeWarmed() returns true exactly once.
-  std::atomic<bool> was_warmed_{false};
+  std::atomic<bool> was_warmed_global_{false};
+  std::atomic<bool> was_warmed_data_{false};
 
  public:
-  void MarkWarmed() { was_warmed_.store(true, std::memory_order_relaxed); }
-  bool ConsumeWarmed() {
-    return was_warmed_.exchange(false, std::memory_order_relaxed);
+  void MarkWarmedGlobal() { was_warmed_global_.store(true, std::memory_order_relaxed); }
+  void MarkWarmedData() { was_warmed_data_.store(true, std::memory_order_relaxed); }
+  bool ConsumeWarmedGlobal() {
+    // Fast path: load-only check avoids atomic RMW cache line bouncing
+    // on the 64-thread read hot path. Only do exchange if actually warmed.
+    if (!was_warmed_global_.load(std::memory_order_relaxed)) return false;
+    return was_warmed_global_.exchange(false, std::memory_order_relaxed);
+  }
+  bool ConsumeWarmedData() {
+    if (!was_warmed_data_.load(std::memory_order_relaxed)) return false;
+    return was_warmed_data_.exchange(false, std::memory_order_relaxed);
   }
 };
 
