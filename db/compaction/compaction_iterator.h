@@ -67,7 +67,7 @@ class SequenceIterWrapper : public InternalIterator {
 
   uint64_t NumItered() const { return num_itered_; }
   bool HasNumItered() const { return has_num_itered_; }
-  bool IsCacheHit() const override { return inner_iter_->IsCacheHit(); }
+  bool IsWarm() const override { return inner_iter_->IsWarm(); }
   bool IsDeleteRangeSentinelKey() const override {
     assert(Valid());
     return inner_iter_->IsDeleteRangeSentinelKey();
@@ -281,8 +281,8 @@ class CompactionIterator {
     return at_next_ || merge_out_iter_.Valid();
   }
 
-  bool IsCacheHit() const {
-    return is_merge_result_ ? current_is_cache_hit_ : input_.IsCacheHit();
+  bool IsWarm() const {
+    return is_merge_result_ ? current_is_warm_ : input_.IsWarm();
   }
 
   Status InputStatus() const { return input_.status(); }
@@ -529,7 +529,7 @@ class CompactionIterator {
 
   // Cache hit tracking for hot-key statistics.
   bool is_merge_result_{false};
-  bool current_is_cache_hit_{false};
+  bool current_is_warm_{false};
 };
 
 inline bool CompactionIterator::DefinitelyInSnapshot(SequenceNumber seq,

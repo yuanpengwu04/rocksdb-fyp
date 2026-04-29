@@ -90,7 +90,7 @@ TBlockIter* BlockBasedTable::NewDataBlockIterator(
         get_context, lookup_context, for_compaction,
         /* use_cache */ true, async_read, use_block_cache_for_lookup,
         &is_cache_hit);
-    iter->SetCacheHit(is_cache_hit);
+    iter->SetWarm(is_cache_hit, block.GetValue());
   }
 
   if (s.IsTryAgain() && async_read) {
@@ -200,7 +200,7 @@ TBlockIter* BlockBasedTable::NewDataBlockIterator(const ReadOptions& ro,
     }
   } else {
     iter->SetCacheHandle(block.GetCacheHandle());
-    iter->SetCacheHit(true);
+    iter->SetWarm(true, block.GetValue());
   }
 
   block.TransferTo(iter);

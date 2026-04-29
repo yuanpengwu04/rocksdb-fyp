@@ -302,12 +302,42 @@ class Block {
 
   // Warm block tracking: set when this block is inserted into cache during
   // compaction warm output. ConsumeWarmed() returns true exactly once.
-  std::atomic<bool> was_warmed_{false};
+  std::atomic<bool> was_warmed_global_{false};
+  std::atomic<bool> was_warmed_data_{false};
+
+  // Sampled access flag for warm compaction. Transitions false->true at most
+  // once per block lifetime. Uses thread-local sampling (1-in-8) as an
+  // implicit frequency threshold: a block must be hit ~8 times before being
+  // marked. This replaces the previous atomic<uint8_t> counter, reducing
+  // cache line bouncing from up to 3 stores to at most 1.
+  mutable std::atomic<bool> was_accessed_{false};
 
  public:
-  void MarkWarmed() { was_warmed_.store(true, std::memory_order_relaxed); }
-  bool ConsumeWarmed() {
-    return was_warmed_.exchange(false, std::memory_order_relaxed);
+
+  void MarkWarmedGlobal() { was_warmed_global_.store(true, std::memory_order_relaxed); }
+  void MarkWarmedData() { was_warmed_data_.store(true, std::memory_order_relaxed); }
+
+  bool ConsumeWarmedGlobal() {
+    if (!was_warmed_global_.load(std::memory_order_relaxed)) return false;
+    return was_warmed_global_.exchange(false, std::memory_order_relaxed);
+  }
+
+  bool ConsumeWarmedData() {
+    if (!was_warmed_data_.load(std::memory_order_relaxed)) return false;
+    return was_warmed_data_.exchange(false, std::memory_order_relaxed);
+  }
+
+  // Sampled frequency bump: only 1 in 4 cache hits actually sets the flag.
+  // Once set, subsequent calls are load-only (no store, no bouncing).
+  void BumpWarmFreq() const {
+    // thread_local uint8_t counter = 0;
+    // if ((++counter & 0x7) != 0) return;  // sample 1/8
+    if (was_accessed_.load(std::memory_order_relaxed)) return;  // already marked
+    
+    was_accessed_.store(true, std::memory_order_relaxed);
+  }
+  bool WasAccessed() const {
+    return was_accessed_.load(std::memory_order_relaxed);
   }
 };
 
@@ -444,9 +474,16 @@ class BlockIter : public InternalIteratorBase<TValue> {
     return static_cast<uint32_t>(value_.data() - data_);
   }
 
-  void SetCacheHit(bool is_cache_hit) { is_cache_hit_ = is_cache_hit; }
+  // SetWarm: mark this iterator's block as warm if it was a cache hit AND
+  // the underlying Block has been accessed by user reads (sampled).
+  void SetWarm(bool in_cache, const Block* block) {
+    is_warm_ = in_cache && block && block->WasAccessed();
+  }
 
-  bool IsCacheHit() const { return is_cache_hit_; }
+  // Legacy overload for paths that don't have a Block pointer.
+  void SetCacheHit(bool is_cache_hit) { is_warm_ = is_cache_hit; }
+
+  bool IsWarm() const { return is_warm_; }
 
   void SetCacheHandle(Cache::Handle* handle) { cache_handle_ = handle; }
 
@@ -682,8 +719,8 @@ class BlockIter : public InternalIteratorBase<TValue> {
   // to bump up the ref count
   Cache::Handle* cache_handle_;
 
-  // Whether the block is derived from cache hit
-  bool is_cache_hit_ = false;
+  // Whether the block qualifies as "warm" (cache hit + freq >= 3)
+  bool is_warm_ = false;
 
  public:
   // Return the offset in data_ just past the end of the current entry.

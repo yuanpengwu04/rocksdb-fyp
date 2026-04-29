@@ -136,7 +136,8 @@ enum Tickers : uint32_t {
   // # total simulation block cache misses
   SIM_BLOCK_CACHE_MISS,
 
-  WARM_CACHE_HIT,
+  WARM_CACHE_HIT_GLOBAL,
+  WARM_CACHE_HIT_DATA,
   COMPACTION_WARM_BLOCK_COUNT,
   COMPACTION_TOTAL_BLOCK_COUNT,
 

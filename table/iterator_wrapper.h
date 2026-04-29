@@ -176,7 +176,7 @@ class IteratorWrapperBase {
     return iter_->IsValuePinned();
   }
 
-  bool IsCacheHit() const { return iter_ ? iter_->IsCacheHit() : false; }
+  bool IsWarm() const { return iter_ ? iter_->IsWarm() : false; }
 
   bool IsValuePrepared() const { return result_.value_prepared; }
 

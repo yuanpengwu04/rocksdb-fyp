@@ -153,10 +153,10 @@ class CompactionMergingIterator : public InternalIterator {
     return false;
   }
 
-  bool IsCacheHit() const override {
+  bool IsWarm() const override {
     assert(Valid());
     return current_ != nullptr && current_->type == HeapItem::ITERATOR
-               ? current_->iter.IsCacheHit()
+               ? current_->iter.IsWarm()
                : false;
   }
 

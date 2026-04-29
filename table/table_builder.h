@@ -183,7 +183,7 @@ class TableBuilder {
   // Notify the builder that the next key to be Add()'d came from a cache-hit
   // block. The builder may use this to accumulate hot-key statistics.
   // Default implementation is a no-op.
-  virtual void SetNextKeyCacheHit(bool /*is_cache_hit*/) {}
+  virtual void SetNextKeyWarm(bool /*is_warm*/) {}
 
   // Add key,value to the table being constructed.
   // REQUIRES: key is after any previously added key according to comparator.

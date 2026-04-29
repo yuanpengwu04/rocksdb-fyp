@@ -196,7 +196,7 @@ class BlockBasedTableIterator : public InternalIteratorBase<Slice> {
            block_iter_points_to_real_block_;
   }
 
-  bool IsCacheHit() const override { return block_iter_.IsCacheHit(); }
+  bool IsWarm() const override { return block_iter_.IsWarm(); }
 
   void ResetDataIter() {
     if (block_iter_points_to_real_block_) {

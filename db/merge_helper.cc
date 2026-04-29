@@ -359,7 +359,7 @@ Status MergeHelper::MergeUntil(InternalIterator* iter,
 
     // Track cache hit status: all operands must be cache hits for the
     // merged result to be considered a cache hit.
-    all_operands_cache_hit_ &= iter->IsCacheHit();
+    all_operands_cache_hit_ &= iter->IsWarm();
 
     assert(IsValueType(ikey.type));
     if (ikey.type != kTypeMerge) {

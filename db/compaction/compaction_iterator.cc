@@ -179,7 +179,7 @@ void CompactionIterator::Next() {
       validity_info_.SetValid(ValidContext::kMerge1);
       // Subsequent merge outputs share the same all-operands-cache-hit status.
       is_merge_result_ = true;
-      current_is_cache_hit_ = merge_helper_->AllOperandsCacheHit();
+      current_is_warm_ = merge_helper_->AllOperandsCacheHit();
     } else {
       if (merge_until_status_.IsMergeInProgress()) {
         // `Status::MergeInProgress()` tells us that the previous `MergeUntil()`
@@ -1088,7 +1088,7 @@ void CompactionIterator::NextFromInput() {
         validity_info_.SetValid(ValidContext::kMerge2);
         // For merge output, cache hit = all consumed operands were cache hits.
         is_merge_result_ = true;
-        current_is_cache_hit_ = merge_helper_->AllOperandsCacheHit();
+        current_is_warm_ = merge_helper_->AllOperandsCacheHit();
       } else {
         // all merge operands were filtered out. reset the user key, since the
         // batch consumed by the merge operator should not shadow any keys

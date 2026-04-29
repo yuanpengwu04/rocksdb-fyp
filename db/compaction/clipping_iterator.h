@@ -193,8 +193,8 @@ class ClippingIterator : public InternalIterator {
     return iter_->IsDeleteRangeSentinelKey();
   }
 
-  bool IsCacheHit() const override {
-    return iter_->IsCacheHit();
+  bool IsWarm() const override {
+    return iter_->IsWarm();
   }
 
  private:

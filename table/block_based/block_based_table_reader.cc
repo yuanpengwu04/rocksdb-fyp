@@ -1511,7 +1511,7 @@ template <typename TBlocklike>
 WithBlocklikeCheck<Status, TBlocklike> BlockBasedTable::GetDataBlockFromCache(
     const Slice& cache_key, BlockCacheInterface<TBlocklike> block_cache,
     CachableEntry<TBlocklike>* out_parsed_block, GetContext* get_context,
-    UnownedPtr<Decompressor> decomp) const {
+    UnownedPtr<Decompressor> decomp, bool for_compaction) const {
   assert(out_parsed_block);
   assert(out_parsed_block->IsEmpty());
 
@@ -1551,8 +1551,16 @@ WithBlocklikeCheck<Status, TBlocklike> BlockBasedTable::GetDataBlockFromCache(
                               block_cache.get()->GetUsage(cache_handle));
         
         if constexpr (std::is_same_v<TBlocklike, Block_kData>) {
-          if (value->ConsumeWarmed()) {
-            RecordTick(statistics, WARM_CACHE_HIT);
+          // Only bump frequency on user read path, not compaction reads.
+          // This ensures warm detection reflects actual user access patterns.
+          if (!for_compaction) {
+            value->BumpWarmFreq();
+            if (value->ConsumeWarmedData()) {
+              RecordTick(statistics, WARM_CACHE_HIT_DATA);
+            }
+          }
+          if (value->ConsumeWarmedGlobal()) {
+            RecordTick(statistics, WARM_CACHE_HIT_GLOBAL);
           }
         }
       }
@@ -1843,7 +1851,7 @@ BlockBasedTable::MaybeReadBlockAndLoadToCache(
     if (!contents) {
       if (use_block_cache_for_lookup) {
         s = GetDataBlockFromCache(key, block_cache, out_parsed_block,
-                                  get_context, decomp);
+                                  get_context, decomp, for_compaction);
         // Value could still be null at this point, so check the cache handle
         // and update the read pattern for prefetching
         if (out_parsed_block->GetValue() ||
